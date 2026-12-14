@@ -129,7 +129,7 @@ class Renderer {
           float grain=(noise(vP.xz*64.)-.5)*.089/(1.+length(fwidth(vP.xz))*18.);
           grain+=(hash(gl_FragCoord.xy)-.5)*.012;
           float macro=noise(vP.xz*.59)*.037+noise(vP.xz*.024)*.031+noise(vP.xz*3.1)*.019;
-          float shine=pow(1.-clamp(dot(n,vv),0.,1.),6.)*.085*light+pow(sp,28.)*.049*light;
+          float shine=pow(1.-clamp(dot(n,vv),0.,1.),6.)*.072*light+pow(sp,28.)*.049*light;
           c=(vC+grain+macro+shine)*(.69+.31*light);
         }else if(vM>1.5&&vM<2.5){
           float rim=pow(1.-clamp(dot(n,vv),0.,1.),3.);
@@ -138,7 +138,7 @@ class Renderer {
           vec2 envUV=vec2(atan(ray.x,-ray.z)/3.141593+.29,.885-ray.y*.88);
           vec3 reflected=mix(vec3(.075,.088,.105),textureLod(uHorizon,envUV,3.).rgb,skyline);
           reflected+=vec3(.38)*exp(-abs(ray.y-.22)*18.);
-          float coat=.055+.33*rim;
+          float coat=.073+.42*rim;
           c=mix(vC*(.60+.52*ndl*light),reflected,coat);
           c+=light*(.55*pow(sp,88.)+.14*pow(sp,14.));
         }else if(vM>2.5&&vM<3.5){
@@ -490,7 +490,17 @@ function carModel(team,driver,inside=false){
   shell(m,[[-.502,.219,.710,.04],[-.28,.266,.689,.064],[.251,.254,.71,.079],[.401,.185,.76,.06]],black,.49,20);
   for(const side of [-1,1]){
     m.tube([side*.195,.753,.297],[side*.144,.874,.088],.061,paint,12);
-    if(inside)continue;
+    if(inside){
+      // Raise the in-car halo rim above the sightline. Keep the apex open.
+      let last;
+      for(let j=0;j<=28;j++){
+        const t=j*Math.PI/56;
+        const point=[side*.43*Math.cos(t),1.41+.044*Math.sin(t),.14-.73*Math.sin(t)];
+        if(last)m.tube(last,point,.024,carbon,10);
+        last=point;
+      }
+      continue;
+    }
     m.tube([side*.266,.735,.421],[side*.313,1.205,.208],.039,carbon,12,.033);
     let previous;
     for(let i=0;i<=18;i++){
@@ -783,7 +793,7 @@ function environment(track,index,detail) {
   const road=track.spec.width/2;
   const closed=(lo,hi,y,c,step=3)=>ribbon(m,track,0,track.length,lo,hi,y,c,step);
   m.mat=4;
-  const grass=['526657','707357','546355'][index];
+  const grass=['526657','707357','546355'][index%3];
   m.quad([-1700,-1.13,-1700],[-1700,-1.13,1700],[1700,-1.13,1700],[1700,-1.13,-1700],grass,[0,1,0]);
   const ground=(x,z)=>[x,track.heightAt(x,z)-.18,z];
   for(let x=-335;x<920;x+=11)for(let z=-680;z<620;z+=11){
@@ -791,7 +801,7 @@ function environment(track,index,detail) {
   }
   for(const side of [-1,1]){
     const a=side*(road+.65),b=side*(road+6.7);
-    closed(Math.min(a,b),Math.max(a,b),-.002,['5A6F51','766E50','586E59'][index],4);
+    closed(Math.min(a,b),Math.max(a,b),-.002,['5A6F51','766E50','586E59'][index%3],4);
   }
   // Follow the crown of the terrain across the road, including off-camber turns.
   const strips=detail==='low'?4:8;
@@ -866,6 +876,19 @@ function environment(track,index,detail) {
     }
   }
   cornerFurniture(m,track);
+  // Layered, sunlit conifers beyond the catch fence along the hillside.
+  if(index>=3){
+    m.mat=4;
+    for(let s=225;s<track.length-215;s+=index===3?5:10)for(const side of [-1,1]){
+      const p=track.at(s,side*(road+13+6*Math.sin(s*2.37)));
+      const h=track.heightAt(p.x,p.z),sz=6+2.7*Math.sin(s*4.47+side);
+      const near=track.ring.some((q,i)=>i%4===0&&(q.x-p.x)**2+(q.z-p.z)**2<19**2);
+      if(near||p.x<62&&p.z>-190)continue;
+      m.tube([p.x,h-.4,p.z],[p.x,h+3,p.z],.19,'514638',5);
+      for(let k=0;k<3;k++)m.tube([p.x,h+1+k*sz*.23,p.z],[p.x,h+sz*(.65+.21*k),p.z],sz*(.33-.055*k),['214638','305638','3B6040'][k],7,.055);
+    }
+    m.mat=0;
+  }
   const line=track.at(0);
   for(let j=0;j<24;j++)for(let k=0;k<2;k++){
     const width=(track.spec.width-.45)/24;

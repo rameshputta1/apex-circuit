@@ -48,6 +48,14 @@
     {name:'Northbank Ring', short:'Northbank', region:'GREAT BRITAIN', type:'High-speed circuit', width:19.8, sky:'A9C0D8',
       points:[[0,190],[0,90],[0,-20],[0,-140],[0,-273],[78,-391],[234,-413],[343,-334],[325,-215],[332,-104],[453,-6],[434,143],[294,261],[154,292],[42,264]]}
   ];
+  TRACKS.push(
+    {name:'Ardennes GP',short:'Ardennes',region:'BELGIUM',type:'Forest circuit',width:18.5,sky:'B6CAD9',
+      points:[[0,190],[0,90],[0,-20],[0,-165],[2,-265],[55,-318],[102,-272],[110,-105],[154,-45],[221,-87],[209,-195],[187,-382],[273,-524],[429,-594],[517,-534],[478,-425],[558,-333],[671,-234],[642,-98],[515,-34],[444,-130],[404,-264],[321,-245],[303,-133],[367,84],[545,163],[636,276],[544,367],[353,319],[210,215],[154,266],[52,274]]},
+    {name:'Riviera Sprint',short:'Riviera',region:'ITALY',type:'High-speed circuit',width:19.2,sky:'EED2B0',
+      points:[[0,190],[0,90],[0,-20],[0,-150],[0,-340],[91,-433],[247,-408],[330,-458],[469,-455],[584,-304],[481,-221],[259,-228],[178,-131],[225,-48],[420,9],[558,144],[465,269],[268,308],[134,239],[50,267]]},
+    {name:'Kansai Park',short:'Kansai',region:'JAPAN',type:'Technical circuit',width:18,sky:'C3D6EC',
+      points:[[0,190],[0,90],[0,-20],[0,-140],[0,-272],[72,-357],[180,-291],[151,-159],[222,-87],[314,-172],[319,-331],[432,-407],[554,-289],[504,-121],[394,-27],[483,85],[584,169],[493,288],[333,227],[246,108],[176,166],[138,279],[40,264]]}
+  );
   function buildTrack(index = 0) {
     const spec = TRACKS[index];
     const p = spec.points, raw = [];
@@ -86,7 +94,7 @@
       const fade=clamp((x-58)/132,0,1);
       const east=fade*fade*(3-2*fade);
       const wave=.45+.30*Math.sin(x*.0104+z*.0069)+.22*Math.sin(z*.012-x*.003);
-      return east*wave*[11,17,8][index];
+      return east*wave*[11,17,8,30,9,19][index];
     }
     function nearest(x,z,around) {
       const pivot=Math.round((around+origin)/ds), radius=12;
@@ -149,6 +157,8 @@
           main,team:Math.floor(driver/2),driver, finish:null,lap:1,crossed:false,lapStart:0,impactCooldown:0,braking:false,energy:1,deploying:false,charging:false};
       });
       this.player=this.cars[start];
+      this.strategy=0;
+      this.tyres=Array.from({length:4},()=>({heat:78,life:100}));
       // Record the first time a car reaches each metre for live gaps.
       this.splits=new Float32Array(Math.ceil(this.laps*track.length)+1);
       this.front=0;
@@ -176,16 +186,19 @@
       if(this.phase!=='race'&&this.phase!=='finished') return;
       this.time+=dt;
       const car=this.player;
-      if(this.phase==='race') this.drive(car,dt,controls);
+      if(this.networkDrive){
+        for(const entry of this.cars)this.networkDrive(entry,dt);
+      }else if(this.phase==='race') this.drive(car,dt,controls);
       else this.driveAI(car,dt);
-      for(const rival of this.cars) if(!rival.main) this.driveAI(rival,dt);
+      if(!this.networkDrive)for(const rival of this.cars) if(!rival.main) this.driveAI(rival,dt);
       this.collide();
       let first=0;
       for(const entry of this.cars) {
         first=Math.max(first,entry.s);
         if(entry.s>=0 && !entry.crossed){entry.crossed=true;entry.lapStart=this.time;}
         const lap=clamp(1+Math.floor(entry.s/this.track.length),1,this.laps);
-        if(lap>entry.lap && entry.main){
+        if(lap>entry.lap && (entry.main||entry.human)){
+          entry.best=Math.min(entry.best??Infinity,this.time-entry.lapStart);
           this.lastLapTime=this.time-entry.lapStart;
           this.bestLap=Math.min(this.bestLap,this.lastLapTime);
           entry.lapStart=this.time;
@@ -193,6 +206,7 @@
         entry.lap=Math.max(entry.lap,lap);
         if(entry.s>=this.track.length*this.laps && entry.finish===null) {
           entry.finish=this.time;
+          entry.best=Math.min(entry.best??Infinity,this.time-entry.lapStart);
           if(entry.main) {
             this.finishTime=this.time;
             this.lastLapTime=this.time-entry.lapStart;
@@ -219,25 +233,38 @@
       c.pressure=mix(c.pressure||0,brake,1-Math.exp(-dt*(brake?14:24)));
       c.reverseHold=brake&&!throttle&&c.speed<=.1?(c.reverseHold||0)+dt:0;
       const reverse=c.reverseHold>.36;
-      const grip=1-.24*runoff;
+      c.pedal=mix(c.pedal||0,throttle,1-Math.exp(-dt*(throttle?14:22)));
+      const load=Math.min(1.6,Math.abs(c.yawRate)*v/26);
+      let loss=0;
+      for(let i=0;i<4;i++){
+        const tyre=this.tyres[i],front=i<2;
+        const outside=clamp(1+(i%2?1:-1)*c.yawRate*.52,.6,1.45);
+        const stress=outside*load+(front?c.pressure*1.4:c.pedal*.48+(handbrake?2:0))+runoff*.55;
+        const moving=clamp(v/28,0,1);
+        tyre.heat+=dt*((32+moving*(43+stress*25))-tyre.heat)*.13;
+        tyre.life=Math.max(0,tyre.life-dt*moving*(.046+.112*stress+.005*Math.max(0,tyre.heat-108)));
+        loss+=Math.max(0,Math.abs(tyre.heat-94)-15)*.0013+(100-tyre.life)*.0017;
+      }
+      const grip=(1-.24*runoff)*(1-Math.min(.18,loss/4));
       const braking=(20+Math.min(24,v*v*.0052))*grip*c.pressure;
       // Allocate a finite electric reserve. Braking recovers more than coasting.
-      const request=boost && throttle>0 && !brake && !handbrake && c.speed>=0 && off<.5;
+      const request=(boost||(this.strategy===1&&v>24&&Math.abs(c.steer)<.35&&c.energy>.04)) && throttle>0 && !brake && !handbrake && c.speed>=0 && off<.5;
       const draw=request ? Math.min(c.energy,dt/8) : 0;
       const recovery=!throttle && !handbrake && c.speed>2
-        ? (.043+.19*c.pressure)*clamp(v/36,0,1)*dt*grip : 0;
+        ? (this.strategy===2?.095+.26*c.pressure:.043+.19*c.pressure)*clamp(v/36,0,1)*dt*grip : 0;
       c.deploying=draw>0;
       c.charging=recovery>0 && c.energy<1;
       c.energy=clamp(c.energy-draw+recovery,0,1);
       const electric=draw*8/dt*clamp(235/Math.max(v,1),2.5,6);
-      const power=throttle*(c.speed<0?26:24/(1+v/67)+electric)*(1-.28*runoff);
+      const power=c.pedal*(this.strategy===2&&!boost?.91:1)*(c.speed<0?26:24/(1+v/67)+electric)*(1-.28*runoff);
       c.tow=this.draft(c);
+      const grade=(track.heightAt(c.x-Math.sin(c.yaw)*2,c.z-Math.cos(c.yaw)*2)-track.heightAt(c.x,c.z))*.5;
       const airDrag=.00158*v*v*(1-.24*c.tow);
       const scrub=Math.abs(c.yawRate)*v*.045;
       const drag=airDrag+.24+scrub+runoff*(.125*v+.00076*v*v);
       const deceleration=drag+(handbrake?Math.min(24,v*1.5):0)+(c.speed>0?braking:0);
       const rolling=Math.sign(c.speed)*Math.max(0,v-deceleration*dt);
-      c.speed=clamp(rolling+dt*(reverse?-7.7*grip:brake?0:power),-12,100);
+      c.speed=clamp(rolling-dt*9.81*grade*clamp(v/3,0,1)+dt*(reverse?-7.7*grip:brake?0:power),-12,100);
       c.braking=(brake>0&&c.speed>1)||handbrake;
       const response=turn?(Math.sign(turn)!==Math.sign(c.steer)?12:8):12;
       c.steer=mix(c.steer,clamp(turn,-1,1),1-Math.exp(-response*dt));
@@ -257,10 +284,10 @@
       // Yaw builds over time. Lateral velocity persists through quick changes
       // of direction, then decays as the tyres regain grip.
       const yawTarget=manual+assist;
-      c.yawRate=mix(c.yawRate,yawTarget,1-Math.exp(-dt*(handbrake?7:13)));
+      c.yawRate=mix(c.yawRate,yawTarget,1-Math.exp(-dt*(handbrake?7:15-v*.049)));
       c.yaw+=c.yawRate*dt;
       const slip=c.yawRate*c.speed*(.048+.052*runoff)-c.steer*c.speed*.235*c.drift;
-      c.slide=mix(c.slide,slip,1-Math.exp(-(handbrake?5:11)*dt));
+      c.slide=mix(c.slide,slip,1-Math.exp(-(handbrake?5:13-v*.054)*dt));
       const tx=-Math.sin(c.yaw), tz=-Math.cos(c.yaw);
       c.x+=(tx*c.speed-tz*c.slide)*dt; c.z+=(tz*c.speed+tx*c.slide)*dt;
       const probe=track.nearest(c.x,c.z,c.s);
@@ -300,7 +327,7 @@
       const track=this.track;
       const plan=track.plan(c.s);
       const aggression=.91+((c.driver*11+5)%19)*.008;
-      const pace=[.70,.84,.98][this.difficulty]*aggression;
+      const pace=[.74,.90,1.01,1.085][this.difficulty]*aggression;
       const limit=track.spec.width/2-1.7;
       const corner=track.plan(c.s+clamp(c.speed*.3,4,21));
       const gridBlend=clamp((c.s+12+c.index*8)/100,0,1);
@@ -395,12 +422,12 @@
             a.lateral+=push*.5;
             b.lateral-=push*.5;
             for(const car of [a,b]){
-              if(car.main)car.slide*=.36;
+              if(car.main||car.human)car.slide*=.36;
               else car.laneSpeed*=.34;
             }
           }
           for(const car of [a,b]){
-            const bound=this.track.spec.width/2+(car.main?5.48:-.92);
+            const bound=this.track.spec.width/2+(car.main||car.human?5.48:-.92);
             car.lateral=clamp(car.lateral,-bound,bound);
             const pose=this.track.at(car.s,car.lateral);
             car.x=pose.x;car.z=pose.z;

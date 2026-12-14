@@ -66,7 +66,7 @@ function drawMap(){
 function loadTrack(){
   const index=+$('circuit').value;
   track=buildTrack(index);
-  $('sky').className='sky '+['','sierra','northbank'][index];
+  $('sky').className='sky '+['','sierra','northbank'][index%3];
   $('circuit-id').textContent=String(index+1).padStart(2,'0');
   $('circuit-region').textContent=track.spec.region;
   $('circuit-name').textContent=track.spec.name;
@@ -100,9 +100,11 @@ function setAutoGas(value){
   autoGas=value;
   $('auto-gas').setAttribute('aria-pressed',String(value));
 }
+const broadcast=ApexHUD.create($);
 function newRace(){
   setAutoGas(false);
   race=new Race(track,{driver:+$('team').value,difficulty:+$('difficulty').value,assist});
+  broadcast.bind(race,track);
   for(const c of race.cars){
     if(carMeshes.has(c.driver))continue;
     distant.set(c.driver,renderer.upload(G.distantCar(TEAMS[c.team],DRIVERS[c.driver])));
@@ -118,13 +120,95 @@ function newRace(){
   $('lap-total').textContent=' / '+String(race.laps).padStart(2,'0');
   updateHUD();
 }
+$('line-mode').addEventListener('click',()=>{assist=!assist;race.assist=assist;broadcast.sync();storePrefs();});
+// LAN session. The host resolves contacts and timing for the entire grid.
+let online=null;
+function send(packet){
+  return fetch('/race',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(packet),keepalive:packet.op==='leave',signal:AbortSignal.timeout(9000)}).then(r=>r.json());
+}
+function disconnect(){
+  const link=online;online=null;
+  if(link?.id)send({op:'leave',id:link.id}).catch(()=>{});
+  $('restart').hidden=false;
+}
+function lobby(message){
+  modal='lobby';clearInput();
+  content.innerHTML='<h2>Friends race</h2>'+message+'<div class="dialog-buttons"><button data-action="home">BACK TO PADDOCK</button></div>';
+  if(!dialog.open)dialog.showModal();
+}
+$('friends').addEventListener('click',()=>{
+  if(!prepared)return;
+  if(!document.body.dataset.lan){
+    lobby('<p>For 2–3 drivers on one Wi-Fi network, run the multiplayer host on one computer. Open the address it displays on each device.</p><p>Extract the source package, install Node.js and run <b>node multiplayer.cjs</b> in the extracted folder.</p><p><a href="https://github.com/rameshputta1/apex-circuit/archive/refs/heads/main.zip">Download the host package</a></p>');
+    return;
+  }
+  enableAudio();lobby('<p>Joining the grid…</p>');
+  online={op:'join',id:null,joined:false};
+  exchange(online);
+});
+async function exchange(link){
+  if(link!==online)return;
+  const op=link.op;link.op='sync';
+  const packet={op,id:link.id,course:+$('circuit').value,level:+$('difficulty').value,driver:+$('team').value,keys:modal?{}:input(),assist,strategy:race.strategy,reset:link.reset};
+  link.reset=false;
+  try{
+    const reply=await send(packet);
+    if(online!==link){if(reply.id&&!link.id)send({op:'leave',id:reply.id}).catch(()=>{});return;}
+    if(reply.error)throw Error(reply.error);
+    link.id=reply.id;
+    if(!reply.cars){
+      const label=reply.drivers.join('-')+reply.host;
+      if(link.label!==label){
+        link.label=label;
+        const names=reply.drivers.map((id,i)=>'<p>P'+(i+1)+' &nbsp; '+DRIVERS[id][0]+(id===reply.driver?' · YOU':'')+'</p>').join('');
+        const join=reply.host?'<p>Share this address on your Wi-Fi</p><b>'+reply.links.join('<br>')+'</b>':'<p>Waiting for the host to start.</p>';
+        const go=reply.host&&reply.drivers.length>1?'<button id="launch-grid" class="primary">START TOGETHER</button>':'';
+        lobby('<p>'+TRACKS[reply.course].name+' · '+reply.drivers.length+' / 3 drivers</p>'+names+join+go);
+        if(go)$('launch-grid').onclick=()=>{link.op='go'};
+      }
+    }else{
+      if(!link.joined){
+        $('team').value=String(reply.driver);selectTeam();
+        if(+$('circuit').value!==reply.course){$('circuit').value=String(reply.course);loadTrack()}
+        start(true);link.joined=true;$('restart').hidden=true;
+        race.player=race.cars[reply.index];
+        race.cars.forEach((c,i)=>{Object.assign(c,reply.cars[i]);c.main=c===race.player});
+        race.interval=c=>c.gapTime;resetCam=true;
+      }
+      link.state=reply;
+      race.time=reply.time;race.count=reply.count;race.tyres=reply.tyres;race.bestLap=reply.best??Infinity;
+      race.finishTime=reply.cars[reply.index].finish;
+      race.phase=reply.done?'finished':reply.count>0?'countdown':'race';
+      if(race.finishTime!==null&&!reply.done)$('finish-banner').hidden=false;
+    }
+    if(!reply.done)setTimeout(()=>exchange(link),link.joined?22:300);
+  }catch(err){
+    if(link!==online)return;
+    disconnect();paddock();lobby('<p id="net-error"></p>');$('net-error').textContent=err.message;
+  }
+}
+function networkFrame(dt){
+  const snapshot=online.state;
+  if(!snapshot)return;
+  const blend=1-Math.exp(-dt*31);
+  for(const car of race.cars){
+    const next=snapshot.cars[car.index];
+    const x=mix(car.x,next.x,blend),z=mix(car.z,next.z,blend);
+    const yaw=car.yaw+shortest(next.yaw,car.yaw)*blend;
+    Object.assign(car,next,{x,z,yaw});
+  }
+}
+window.addEventListener('pagehide',disconnect);
+
 function paddock(){
+  disconnect();
   closeDialog();active=false;cameraIndex=0;$('cam-name').textContent=cameraNames[0];
   setMode('menu');newRace();
 }
-function start(){
+function start(shared=false){
+  if(online&&shared!==true){if(modal==="results")paddock();return;}
   if(!prepared)return;
-  closeDialog();active=true;if(cameraIndex===3){cameraIndex=0;$('cam-name').textContent=cameraNames[0];}setMode('race');newRace();race.start();enableAudio();clearInput();
+  closeDialog();if(!active&&cameraIndex===0){cameraIndex=1;$('cam-name').textContent=cameraNames[1];}active=true;if(cameraIndex===3){cameraIndex=0;$('cam-name').textContent=cameraNames[0];}setMode('race');newRace();race.start();enableAudio();clearInput();
   if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
 }
 function cycleCamera(){
@@ -162,7 +246,7 @@ function showDialog(kind){
       <div class="dialog-buttons"><button class="highlight" data-action="close">DONE</button></div>`;
     $('detail').value=renderDetail;
     $('assist').checked=assist;
-    $('assist').addEventListener('change',()=>{assist=$('assist').checked;if(race)race.assist=assist;storePrefs();});
+    $('assist').addEventListener('change',()=>{assist=$('assist').checked;if(race)race.assist=assist;broadcast.sync();storePrefs();});
     $('detail').addEventListener('change',()=>{renderDetail=$('detail').value;storePrefs();if(prepared)loadTrack();});
   }else if(kind==='pause'){
     content.innerHTML=`<h2>Race paused</h2><p>${track.spec.name} · Lap ${race.player.lap} of ${race.laps}</p>
@@ -176,6 +260,8 @@ function showDialog(kind){
       <ol class="results" aria-label="Race standings">${results}</ol>
       <div class="dialog-buttons"><button class="highlight" data-action="restart">RACE AGAIN</button><button data-action="home">RETURN TO PADDOCK</button></div>`;
   }
+  if(online&&kind==='pause')content.innerHTML='<h2>Friends race</h2><p>The race continues while this menu is open.</p><div class="dialog-buttons"><button data-action="close">RESUME</button><button data-action="home">LEAVE RACE</button></div>';
+  if(online&&kind==='results')content.innerHTML=content.innerHTML.replace('<button class="highlight" data-action="restart">RACE AGAIN</button>','');
   if(!dialog.open)dialog.showModal();
 }
 function updateHUD(){
@@ -209,6 +295,7 @@ function updateHUD(){
     [...row.children].forEach((n,i)=>n.classList.toggle('lit',!green&&i<lit));
     $('sequence-label').textContent=green?'GO!':'LIGHTS OUT IN '+Math.ceil(race.count);
   }
+  broadcast.render(order);
   const lead=order[0];
   const first=clamp(rank-3,0,order.length-5);
   const visible=order.slice(first,first+5);
@@ -217,8 +304,8 @@ function updateHUD(){
   $('near-right').hidden=!alongside.some(c=>c.lateral>p.lateral);
   $('live-order').innerHTML=visible.map(c=>{
     const delta=race.interval(c);
-    const gap=c===lead?'LEADER':c.finish!==null&&lead.finish!==null?'+'+(c.finish-lead.finish).toFixed(1):delta===null?'—':'+'+delta.toFixed(1);
-    return `<li class="${c.main?'you':''}"><b>${order.indexOf(c)+1}</b><i style="--team-color:#${TEAMS[c.team][2]}"></i><span>${c.main?'YOU':DRIVERS[c.driver][1]}</span><small>${gap}</small></li>`;
+    const gap=c===lead?'LEADER':c.finish!==null&&lead.finish!==null?'+'+(c.finish-lead.finish).toFixed(1):delta===null?'—':'+'+delta.toFixed(2);
+    return `<li class="${c.main?'you':''}"><b>${order.indexOf(c)+1}</b><i style="--team-color:#${TEAMS[c.team][2]}"></i><span>${DRIVERS[c.driver][1]}${c.human?' · P'+c.human:''}</span><small>${gap}</small></li>`;
   }).join('');
 }
 // A stereo stadium bed: clustered calls with rising pitches, applause and distant whistles.
@@ -334,7 +421,9 @@ function updateCamera(dt) {
     const pitch=roadPitch(p);
     const preview=track.at(p.s+21,p.lateral);
     const bend=clamp((preview.x-p.x)*-tz+(preview.z-p.z)*tx,-4,4);
-    eye=body(-.14,0,1.235);
+    const kerb=Math.abs(Math.abs(p.lateral)-track.spec.width/2)<.95;
+    const vibration=(kerb?.012:.0016)*Math.sin(p.spin*1.9)*speed;
+    eye=body(-.14+.033*(p.pressure||0),clamp(p.slide*.006,-.034,.034),1.235+vibration-.012*(p.pressure||0));
     target=body(17,.42*bend+cameraSteer*.77,17*Math.tan(pitch)-1.1);
     fov=1.09+.068*speed+(aspect<1?.15:0);
   }else if(cameraIndex===2){
@@ -478,8 +567,9 @@ function drawCar(c,pose,depth){
 function frame(ts){
   now=ts;
   const dt=Math.min((ts-(last||ts))/1000,.12);last=ts;
+  if(online&&active&&modal&&race.phase==="finished"&&modal!=="results")closeDialog();
   if(active&&!modal){
-    accumulator+=dt;
+    if(online)networkFrame(dt);else accumulator+=dt;
     const controls=input();
     while(accumulator>=1/120){race.step(1/120,controls);accumulator-=1/120;}
     updateSmoke(dt,controls);
@@ -515,7 +605,7 @@ $('fullscreen').addEventListener('click',async()=>{
   try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}
   catch{/* Fullscreen can be disabled by the browser or embedding page. */}
 });
-dialog.addEventListener('cancel',event=>{event.preventDefault();if(modal==='results')paddock();else closeDialog();});
+dialog.addEventListener('cancel',event=>{event.preventDefault();if(modal==='results'||modal==='lobby')paddock();else closeDialog();});
 dialog.addEventListener('click',event=>{
   const action=event.target.closest('[data-action]')?.dataset.action;
   if(action==='close')closeDialog();
@@ -531,7 +621,7 @@ window.addEventListener('keydown',event=>{
   if(event.code==='KeyC'){event.preventDefault();cycleCamera();}
   if(active&&event.code==='Escape'&&race.phase!=='finished'){event.preventDefault();showDialog('pause');}
   if(active&&event.code==='KeyR'){event.preventDefault();start();}
-  if(active&&event.code==='Backspace'&&race.phase==='race'){event.preventDefault();race.resetPlayer();resetCam=true;}
+  if(active&&event.code==='Backspace'&&race.phase==='race'){event.preventDefault();if(online)online.reset=true;else race.resetPlayer();resetCam=true;}
 });
 window.addEventListener('keyup',event=>keys.delete(event.code));
 window.addEventListener('blur',clearInput);

@@ -9,6 +9,7 @@
   <script defer src="core.js"></script>
   <script defer src="graphics.js"></script>
   <script defer src="branding.js"></script>
+  <script defer src="hud.js"></script>
   <script defer src="game.js"></script>
 </head>
 <body>
@@ -43,8 +44,9 @@
           <div class="select-wrap"><select id="circuit"></select><span class="chevron" aria-hidden="true"></span></div>
           <div class="paired">
             <div><label for="laps">DISTANCE</label><div class="select-wrap"><select id="laps" disabled><option value="3" selected>3 laps</option></select></div></div>
-            <div><label for="difficulty">AI LEVEL</label><div class="select-wrap"><select id="difficulty"><option value="0">Rookie</option><option value="1" selected>Pro</option><option value="2">Elite</option></select><span class="chevron" aria-hidden="true"></span></div></div>
+            <div><label for="difficulty">AI LEVEL</label><div class="select-wrap"><select id="difficulty"><option value="0">Rookie</option><option value="1" selected>Pro</option><option value="2">Elite</option><option value="3">Expert</option></select><span class="chevron" aria-hidden="true"></span></div></div>
           </div>
+          <button id="friends">FRIENDS · 2–3 PLAYERS</button>
           <button id="start" class="primary">START RACE <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h16m-6-6 6 6-6 6"/></svg></button>
           <div class="setup-foot"><span class="status-dot"></span><span>20 DRIVERS</span><i></i><span>10 TEAMS</span></div>
         </div>
@@ -55,12 +57,14 @@
         <div class="circuit-info"><div><strong id="circuit-name"></strong><small id="circuit-type"></small></div><strong class="length" id="circuit-length"></strong></div>
       </aside>
       <div class="race-hud">
-        <div class="race-top">
+        <div class="race-top"><div class="sky-report"><b>RACE</b><span id="weather"></span></div>
           <div class="race-stat"><span>POSITION</span><strong id="position">10</strong><small> / 20</small></div>
           <div class="race-stat"><span>LAP</span><strong id="lap">01</strong><small id="lap-total"> / 03</small></div>
           <div class="race-stat time-stat"><span>RACE TIME</span><strong id="timer">00:00.000</strong></div>
         </div>
-        <aside class="timing" aria-label="Live race order"><h2>LIVE TIMING</h2><ol id="live-order"></ol></aside>
+        <aside class="timing" aria-label="Live race order"><button id="tower" aria-expanded="true" aria-controls="live-order"><span>LIVE TIMING</span><span>GAP</span></button><ol id="live-order"></ol></aside>
+        <div class="modes"><button id="ers-mode" title="Cycle energy strategy">ERS · BALANCED</button><button id="line-mode" aria-pressed="true">ASSIST</button></div>
+        <aside class="wheels"><canvas id="radar" width="420" height="240" aria-label="Live circuit map"></canvas><div class="rubber"><strong>TYRES</strong><span>MEDIUM</span><div id="tyre-grid"></div></div></aside>
         <div class="race-actions"><button id="pause" class="mini-button" aria-label="Pause race">Ⅱ</button><button id="restart" class="mini-button" aria-label="Restart race">↻</button></div>
         <div class="start-sequence" id="sequence" aria-live="polite" hidden><div class="light-row"><i></i><i></i><i></i><i></i><i></i></div><span id="sequence-label">STARTING GRID</span></div>
         <div class="finish-banner" id="finish-banner" hidden><div></div><strong>CHEQUERED FLAG</strong><div></div></div>
